@@ -10,6 +10,7 @@ let state = {
   isPaused: false,
   isVerificationMode: false,
   isHoverCaptureMode: false,
+  isTooltipCaptureMode: false,
   targetTabId: null,
   projectId: null,
   compModuleId: null,
@@ -39,8 +40,10 @@ const els = {
   btnFinish: document.getElementById('btn-finish'),
   btnCancel: document.getElementById('btn-cancel'),
   btnHoverCapture: document.getElementById('btn-hover-capture'),
+  btnTooltipCapture: document.getElementById('btn-tooltip-capture'),
   btnCaptureUrl: document.getElementById('btn-capture-url'),
   hoverBanner: document.getElementById('hover-banner'),
+  tooltipBanner: document.getElementById('tooltip-banner'),
   autosaveStatus: document.getElementById('autosave-status')
 };
 
@@ -63,6 +66,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         state.isPaused = res.recordingState.isPaused;
         state.isVerificationMode = res.recordingState.isVerification;
         state.isHoverCaptureMode = res.recordingState.isHoverCapture;
+        state.isTooltipCaptureMode = res.recordingState.isTooltipCapture || false;
       }
       resolve();
     });
@@ -190,6 +194,12 @@ function handleIncomingMessage(msg) {
   } else if (msg.type === 'TOGGLE_HOVER_MODE_OFF') {
     state.isHoverCaptureMode = false;
     render();
+  } else if (msg.type === 'TOGGLE_TOOLTIP_MODE') {
+    console.log('[Component] Shortcut received: TOGGLE_TOOLTIP_MODE');
+    toggleTooltipCaptureMode();
+  } else if (msg.type === 'TOGGLE_TOOLTIP_MODE_OFF') {
+    state.isTooltipCaptureMode = false;
+    render();
   } else if (msg.type === 'URL_CAPTURED') {
     if (state.isRecording && !state.isPaused) {
       console.log('[Component] Shortcut received: URL_CAPTURED', msg.data.url);
@@ -229,6 +239,9 @@ function handleIncomingMessage(msg) {
       }
       if (state.isHoverCaptureMode) {
         setTimeout(() => chrome.runtime.sendMessage({ type: 'START_HOVER_CAPTURE' }).catch(() => {}), 100);
+      }
+      if (state.isTooltipCaptureMode) {
+        setTimeout(() => chrome.runtime.sendMessage({ type: 'START_TOOLTIP_CAPTURE' }).catch(() => {}), 100);
       }
     }
   } else if (msg.type === 'RELOAD_SESSION') {
@@ -279,9 +292,33 @@ function toggleVerificationMode() {
 
 function toggleHoverCaptureMode() {
   state.isHoverCaptureMode = !state.isHoverCaptureMode;
+  if (state.isHoverCaptureMode && state.isTooltipCaptureMode) {
+    state.isTooltipCaptureMode = false;
+    chrome.runtime.sendMessage({ type: 'STOP_TOOLTIP_CAPTURE' }).catch(() => {});
+  }
   if (state.targetTabId) {
     chrome.runtime.sendMessage({
       type: state.isHoverCaptureMode ? 'START_HOVER_CAPTURE' : 'STOP_HOVER_CAPTURE'
+    }).catch(() => {});
+  }
+  render();
+}
+
+function toggleTooltipCaptureMode() {
+  state.isTooltipCaptureMode = !state.isTooltipCaptureMode;
+  if (state.isTooltipCaptureMode) {
+    if (state.isHoverCaptureMode) {
+      state.isHoverCaptureMode = false;
+      chrome.runtime.sendMessage({ type: 'STOP_HOVER_CAPTURE' }).catch(() => {});
+    }
+    if (state.isVerificationMode) {
+      state.isVerificationMode = false;
+      chrome.runtime.sendMessage({ type: 'STOP_VERIFICATION' }).catch(() => {});
+    }
+  }
+  if (state.targetTabId) {
+    chrome.runtime.sendMessage({
+      type: state.isTooltipCaptureMode ? 'START_TOOLTIP_CAPTURE' : 'STOP_TOOLTIP_CAPTURE'
     }).catch(() => {});
   }
   render();
@@ -297,7 +334,8 @@ function notifyParentModes() {
         recording: state.isRecording,
         paused: state.isPaused,
         verification: state.isVerificationMode,
-        hover: state.isHoverCaptureMode
+        hover: state.isHoverCaptureMode,
+        tooltip: state.isTooltipCaptureMode
       }
     }, '*');
   } catch (_) {}
@@ -356,6 +394,7 @@ function stopRecording() {
   state.isPaused = false;
   state.isVerificationMode = false;
   state.isHoverCaptureMode = false;
+  state.isTooltipCaptureMode = false;
   _captureInsertIndex = null; // exit insert mode
   if (state.targetTabId) {
     chrome.runtime.sendMessage({ type: 'STOP_RECORDING', tabId: state.targetTabId });
@@ -450,7 +489,8 @@ function mapLocalStepToBackend(step, index) {
   };
   const verTypeMap = {
     'Visible': 'VISIBLE', 'Exists': 'EXISTS', 'Image Source': 'IMAGE', 'Alt Text': 'ATTRIBUTE',
-    'Value': 'VALUE', 'Enabled': 'ENABLED', 'Disabled': 'DISABLED', 'Checked': 'CHECKED', 'Unchecked': 'UNCHECKED', 'Text Equals': 'TEXT'
+    'Value': 'VALUE', 'Enabled': 'ENABLED', 'Disabled': 'DISABLED', 'Checked': 'CHECKED', 'Unchecked': 'UNCHECKED', 'Text Equals': 'TEXT',
+    'Tooltip Text': 'TOOLTIP', 'Selected Value': 'SELECTED_VALUE'
   };
 
   // ── INFO step — documentation only, not executable ────────────────────────
@@ -494,6 +534,7 @@ function mapLocalStepToBackend(step, index) {
     retryCount: (step.advanced && parseInt(step.advanced.retryCount)) || 0,
     continueOnFailure: !!(step.advanced && step.advanced.continueOnFailure),
     captureScreenshot: step.advanced ? step.advanced.captureScreenshot : true,
+    triggeringElement: step.triggeringElement || null,
     isComp: true
   };
 }
@@ -506,7 +547,8 @@ function mapBackendStepToLocal(bStep) {
   };
   const localVerMap = {
     VISIBLE: 'Visible', EXISTS: 'Exists', IMAGE: 'Image Source', ATTRIBUTE: 'Alt Text',
-    VALUE: 'Value', ENABLED: 'Enabled', DISABLED: 'Disabled', CHECKED: 'Checked', UNCHECKED: 'Unchecked', TEXT: 'Text Equals'
+    VALUE: 'Value', ENABLED: 'Enabled', DISABLED: 'Disabled', CHECKED: 'Checked', UNCHECKED: 'Unchecked', TEXT: 'Text Equals',
+    TOOLTIP: 'Tooltip Text', SELECTED_VALUE: 'Selected Value'
   };
 
   // ── INFO step — restore documentation step from backend ───────────────────
@@ -540,6 +582,7 @@ function mapBackendStepToLocal(bStep) {
     verificationType: bStep.actionType === 'VERIFY' ? (localVerMap[bStep.verificationType] || 'Visible') : null,
     value: bStep.actionType === 'VERIFY' ? (bStep.expectedValue || '') : (bStep.value || ''),
     textSource: bStep.textSource || 'text',
+    triggeringElement: bStep.triggeringElement || null,
     advanced: {
       overrideWait: bStep.overrideWait ? String((bStep.wait || 0) / 1000) : '',
       retryCount: bStep.retryCount || 0,
@@ -557,6 +600,7 @@ function mapActionToStepType(data) {
   if (data.action === 'navigate') return 'navigate';
   if (data.action === 'URL_CHANGE') return 'URL_CHANGE';
   if (data.action === 'hover') return 'hover';
+  if (data.action === 'tooltip_verify') return 'verify';
   if (data.action === 'type' || data.action === 'keydown') return 'type';
   if (tag === 'select' || data.action === 'select') return 'select';
   if (tag === 'input' && (inputType === 'checkbox' || inputType === 'radio' || data.action === 'check')) return 'checkbox';
@@ -631,6 +675,13 @@ function addStepFromCapture(data) {
     value: value,
     advanced: { overrideWait: '', retryCount: 0, continueOnFailure: false, captureScreenshot: true }
   };
+
+  if (data.action === 'tooltip_verify') {
+    step.verificationType = 'Tooltip Text';
+    step.selector = data.tooltipLocator || selector;
+    step.triggeringElement = data.triggeringElement || '';
+    step.textSource = 'text';
+  }
 
   if (type === 'URL_CHANGE') {
     step.url = value;
@@ -780,6 +831,7 @@ function render() {
     els.btnResume.classList.add('hidden');
     els.btnFinish.disabled = true;
     els.btnHoverCapture.disabled = true;
+    if (els.btnTooltipCapture) els.btnTooltipCapture.disabled = true;
     els.btnCaptureUrl.disabled = true;
   } else if (state.isPaused) {
     els.recordingStatus.classList.remove('recording');
@@ -789,6 +841,7 @@ function render() {
     els.btnResume.classList.remove('hidden');
     els.btnFinish.disabled = false;
     els.btnHoverCapture.disabled = true;
+    if (els.btnTooltipCapture) els.btnTooltipCapture.disabled = true;
     els.btnCaptureUrl.disabled = true;
   } else {
     els.recordingStatus.classList.add('recording');
@@ -798,6 +851,7 @@ function render() {
     els.btnResume.classList.add('hidden');
     els.btnFinish.disabled = false;
     els.btnHoverCapture.disabled = false;
+    if (els.btnTooltipCapture) els.btnTooltipCapture.disabled = false;
     els.btnCaptureUrl.disabled = false;
   }
   
@@ -811,6 +865,14 @@ function render() {
     els.hoverBanner.classList.remove('hidden');
   } else {
     els.hoverBanner.classList.add('hidden');
+  }
+
+  if (els.tooltipBanner) {
+    if (state.isTooltipCaptureMode) {
+      els.tooltipBanner.classList.remove('hidden');
+    } else {
+      els.tooltipBanner.classList.add('hidden');
+    }
   }
 
   // Notify parent overlay about mode state for floating indicator
@@ -1009,12 +1071,15 @@ function createStepCard(step, index) {
   } else if (step.type === 'verify') {
     body.appendChild(createFieldRow('Type', `
       <select class="step-input value-update" data-field="verificationType">
-        ${['Visible', 'Exists', 'Image Source', 'Alt Text', 'Value', 'Enabled', 'Disabled', 'Checked', 'Unchecked', 'Selected Value', 'Text Equals']
+        ${['Visible', 'Exists', 'Image Source', 'Alt Text', 'Value', 'Enabled', 'Disabled', 'Checked', 'Unchecked', 'Selected Value', 'Text Equals', 'Tooltip Text']
           .map(opt => `<option value="${opt}" ${step.verificationType === opt ? 'selected' : ''}>${opt}</option>`).join('')}
       </select>
     `));
+    if (step.verificationType === 'Tooltip Text' || step.triggeringElement) {
+      body.appendChild(createFieldRow('Hover Target', `<input type="text" class="step-input value-update" data-field="triggeringElement" value="${esc(step.triggeringElement || '')}" placeholder="Element locator to hover...">`));
+    }
     // If text equals or similar, we might need a value field
-    if (['Image Source', 'Alt Text', 'Value', 'Text Equals', 'Selected Value'].includes(step.verificationType)) {
+    if (['Image Source', 'Alt Text', 'Value', 'Text Equals', 'Selected Value', 'Tooltip Text'].includes(step.verificationType)) {
       body.appendChild(createFieldRow('Expected', `<input type="text" class="step-input value-update" data-field="value" value="${esc(step.value)}" placeholder="Expected value...">`));
     }
   } else if (step.type === 'upload') {
@@ -1420,4 +1485,7 @@ function bindGlobalEvents() {
   });
 
   els.btnHoverCapture.addEventListener('click', toggleHoverCaptureMode);
+if (els.btnTooltipCapture) {
+  els.btnTooltipCapture.addEventListener('click', toggleTooltipCaptureMode);
+}
 }

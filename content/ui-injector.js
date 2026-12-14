@@ -16,7 +16,7 @@
   // ── State ────────────────────────────────────────────────────────────────
   var isMinimized = false;
   var tabId = window.__qaTargetTabId || null;
-  var modes = { recording: false, paused: false, verification: false, hover: false };
+  var modes = { recording: false, paused: false, verification: false, hover: false, tooltip: false };
 
   // ── Create DOM Elements ──────────────────────────────────────────────────
 
@@ -161,6 +161,9 @@
     }
     if (modes.hover) {
       badges.push({ label: '\ud83d\udd90 HOVER', color: '#ec4899' });
+    }
+    if (modes.tooltip) {
+      badges.push({ label: '\ud83d\udcac TOOLTIP', color: '#06b6d4' });
     }
 
     if (badges.length === 0) {

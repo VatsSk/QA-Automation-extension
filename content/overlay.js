@@ -24,7 +24,17 @@
   let smartPaused = false;
   let smartVerification = false;
   let smartHoverCapture = false;
+  let smartTooltipCapture = false;
   let bannerTimeout = null;
+
+  // Tooltip Capture Timing & State
+  const TOOLTIP_HOVER_DWELL_MS = 250;
+  const TOOLTIP_DETECT_WINDOW_MS = 1500;
+  let tooltipDwellTimer = null;
+  let tooltipWindowTimer = null;
+  let tooltipObserver = null;
+  let tooltipCandidate = null;
+  let currentTooltipHoverEl = null;
 
   // ── DOM elements ──────────────────────────────────────────────────────────
   const highlight = document.createElement('div');
@@ -95,6 +105,8 @@
           smartPaused = false;
           smartVerification = false;
           smartHoverCapture = false;
+          smartTooltipCapture = false;
+          clearTooltipDetection();
           unbindSmartListeners();
           document.removeEventListener('mouseover', onSmartMouseOver, true);
           document.removeEventListener('mouseout', onSmartMouseOut, true);
@@ -143,7 +155,30 @@
         case 'STOP_HOVER_CAPTURE':
           smartHoverCapture = false;
           highlight.className = 'capture-smart';
-          if (!captureCallback && !smartVerification) {
+          if (!captureCallback && !smartVerification && !smartTooltipCapture) {
+            active = false;
+            document.body.classList.remove('qa-capturing');
+            tooltip.style.display = 'none';
+          }
+          updateSmartBanner();
+          break;
+        case 'START_TOOLTIP_CAPTURE':
+          smartTooltipCapture = true;
+          active = true;
+          clearTooltipDetection();
+          document.body.classList.add('qa-capturing');
+          highlight.className = 'capture-tooltip';
+          highlight.style.display = 'block';
+          document.addEventListener('mouseover', onSmartMouseOver, true);
+          document.addEventListener('mouseout', onSmartMouseOut, true);
+          bindSmartListeners();
+          updateSmartBanner();
+          break;
+        case 'STOP_TOOLTIP_CAPTURE':
+          smartTooltipCapture = false;
+          clearTooltipDetection();
+          highlight.className = 'capture-smart';
+          if (!captureCallback && !smartVerification && !smartHoverCapture) {
             active = false;
             document.body.classList.remove('qa-capturing');
             tooltip.style.display = 'none';
@@ -174,6 +209,11 @@
     } else if (smartHoverCapture) {
       banner.className = 'mode-value';
       banner.innerHTML = `🖐️ <b>Hover Capture Mode</b> &nbsp;·&nbsp; Click element to capture &nbsp;·&nbsp; <kbd>Esc</kbd> or <kbd>Alt+Shift+H</kbd> to exit`;
+    } else if (smartTooltipCapture) {
+      banner.className = 'mode-locator';
+      banner.innerHTML = tooltipCandidate
+        ? `💬 <b>Tooltip Detected!</b> "${esc(tooltipCandidate.tooltipText.slice(0, 45))}" &nbsp;·&nbsp; Click element to capture &nbsp;·&nbsp; <kbd>Esc</kbd> to exit`
+        : `💬 <b>Tooltip Capture Mode</b> &nbsp;·&nbsp; Hover target briefly, then click to capture &nbsp;·&nbsp; <kbd>Esc</kbd> to exit`;
     } else if (smartPaused) {
       banner.className = 'mode-both';
       banner.innerHTML = `⏸️ <b>Recording Paused</b> &nbsp;·&nbsp; <kbd>Alt+Shift+Y</kbd> to Resume`;
@@ -189,14 +229,227 @@
       }, 500);
     }, 4000);
   }
+  // ── Tooltip Capture Helpers ──────────────────────────────────────────────
+  function clearTooltipDetection() {
+    clearTimeout(tooltipDwellTimer);
+    clearTimeout(tooltipWindowTimer);
+    tooltipDwellTimer = null;
+    tooltipWindowTimer = null;
+    if (tooltipObserver) {
+      tooltipObserver.disconnect();
+      tooltipObserver = null;
+    }
+    tooltipCandidate = null;
+    currentTooltipHoverEl = null;
+  }
+
+  function isExtensionOverlayNode(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el === highlight || el === tooltip || el === banner) return true;
+    return typeof el.id === 'string' && (el.id.startsWith('qa-ext-') || el.id.startsWith('qa-'));
+  }
+
+  function isElementVisibleForTooltip(el) {
+    if (!el || el.nodeType !== 1 || isExtensionOverlayNode(el)) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const text = (el.innerText || el.textContent || '').trim();
+    return text.length > 0;
+  }
+
+  function findVisibleTooltipElement(triggerEl) {
+    // 1. aria-describedby / aria-labelledby
+    const describedBy = triggerEl.getAttribute('aria-describedby') || triggerEl.getAttribute('aria-labelledby');
+    if (describedBy) {
+      for (const id of describedBy.trim().split(/\s+/)) {
+        const ref = document.getElementById(id);
+        if (isElementVisibleForTooltip(ref)) return ref;
+      }
+    }
+
+    // 2. Common tooltip selectors across UI libraries
+    const selectors = [
+      '[role="tooltip"]',
+      '[data-popper-placement]',
+      '[data-radix-popper-content-wrapper]',
+      '.MuiTooltip-popper',
+      '.MuiTooltip-tooltip',
+      '.ant-tooltip:not(.ant-tooltip-hidden)',
+      '.tippy-box',
+      '.tooltip.show',
+      '.tooltip.in',
+      '.el-tooltip__popper',
+      '.p-tooltip'
+    ];
+    for (const sel of selectors) {
+      const nodes = document.querySelectorAll(sel);
+      for (const node of nodes) {
+        if (node !== triggerEl && isElementVisibleForTooltip(node)) {
+          return node;
+        }
+      }
+    }
+    return null;
+  }
+
+  function getNativeTooltipText(el) {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const t = cur.getAttribute('title')
+        || cur.getAttribute('data-original-title')
+        || cur.getAttribute('data-bs-original-title')
+        || cur.getAttribute('data-tooltip');
+      if (t && t.trim()) return t.trim();
+      cur = cur.parentElement;
+    }
+    return '';
+  }
+
+  function buildTooltipCandidate(targetEl, ttEl, isNative, nativeText) {
+    if (!window.LocatorGenerator) return null;
+    const triggerLoc = window.LocatorGenerator.generate(targetEl);
+    const triggerInfo = window.LocatorGenerator.getElementInfo(targetEl);
+    const ttLoc = ttEl ? window.LocatorGenerator.generate(ttEl) : null;
+    const tooltipText = isNative
+      ? (nativeText || '')
+      : ((ttEl.innerText || ttEl.textContent || '').trim());
+
+    return {
+      triggerEl: targetEl,
+      triggerLocator: triggerLoc.bestLocator,
+      triggerInfo,
+      tooltipEl: ttEl || null,
+      tooltipLocator: ttLoc ? ttLoc.bestLocator : '',
+      tooltipText,
+      isNative: !!isNative
+    };
+  }
+
+  function startTooltipObservation(targetEl) {
+    if (!smartTooltipCapture || !window.LocatorGenerator) return;
+
+    let dwellElapsed = false;
+    let pendingMatch = null;
+
+    const commit = (ttEl, isNative, nativeText) => {
+      if (tooltipObserver) {
+        tooltipObserver.disconnect();
+        tooltipObserver = null;
+      }
+      clearTimeout(tooltipWindowTimer);
+      tooltipWindowTimer = null;
+      tooltipCandidate = buildTooltipCandidate(targetEl, ttEl, isNative, nativeText);
+      updateSmartBanner();
+      if (tooltipCandidate && currentTooltipHoverEl === targetEl && window.LocatorGenerator) {
+        renderTooltip(tooltipCandidate.triggerInfo, targetEl.getBoundingClientRect());
+      }
+    };
+
+    const handleDetected = (ttEl, isNative, nativeText) => {
+      if (dwellElapsed) {
+        commit(ttEl, isNative, nativeText);
+      } else {
+        pendingMatch = { ttEl, isNative, nativeText };
+      }
+    };
+
+    const isLikelyTooltipReveal = (t, m) => {
+      if (!t || t === targetEl || targetEl.contains(t) || t.contains(targetEl)) return false;
+      if (!isElementVisibleForTooltip(t)) return false;
+      const rect = t.getBoundingClientRect();
+      if (rect.width > window.innerWidth * 0.85 || rect.height > window.innerHeight * 0.6) return false;
+
+      if (t.getAttribute('role') === 'tooltip' || /tooltip|popper|tippy|popover/i.test(t.className || '') || t.hasAttribute('data-popper-placement')) {
+        return true;
+      }
+      const oldVal = m.oldValue || '';
+      if (m.attributeName === 'class' && /\b(hide|hidden|d-none|invisible|collapsed|sr-only)\b/i.test(oldVal)) {
+        return true;
+      }
+      if (m.attributeName === 'style' && /display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0/i.test(oldVal)) {
+        return true;
+      }
+      if (m.attributeName === 'hidden' || m.attributeName === 'aria-hidden' || m.attributeName === 'data-state') {
+        return true;
+      }
+      return false;
+    };
+
+    // Start observing immediately (0ms) so synchronous mouseenter class/style toggles (e.g. removing "hide") are never missed
+    tooltipObserver = new MutationObserver((mutations) => {
+      if (!smartTooltipCapture) return;
+      for (const m of mutations) {
+        if (m.type === 'childList') {
+          for (const node of m.addedNodes) {
+            if (node.nodeType !== 1 || isExtensionOverlayNode(node)) continue;
+            const tt = (node.matches && node.matches('[role="tooltip"]') ? node : node.querySelector?.('[role="tooltip"]')) || node;
+            if (tt !== targetEl && !targetEl.contains(tt) && !tt.contains(targetEl) && isElementVisibleForTooltip(tt)) {
+              handleDetected(tt, false);
+              return;
+            }
+          }
+        } else if (m.type === 'attributes') {
+          if (isLikelyTooltipReveal(m.target, m)) {
+            handleDetected(m.target, false);
+            return;
+          }
+        }
+      }
+      const fallbackFound = findVisibleTooltipElement(targetEl);
+      if (fallbackFound) {
+        handleDetected(fallbackFound, false);
+      }
+    });
+
+    tooltipObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeOldValue: true,
+      attributeFilter: ['style', 'class', 'aria-hidden', 'data-state', 'hidden']
+    });
+
+    // Wait dwell threshold before committing, then check immediate/pending matches
+    tooltipDwellTimer = setTimeout(() => {
+      dwellElapsed = true;
+      if (!smartTooltipCapture || currentTooltipHoverEl !== targetEl) return;
+
+      if (pendingMatch) {
+        commit(pendingMatch.ttEl, pendingMatch.isNative, pendingMatch.nativeText);
+        return;
+      }
+
+      const immediate = findVisibleTooltipElement(targetEl);
+      if (immediate) {
+        commit(immediate, false);
+      }
+    }, TOOLTIP_HOVER_DWELL_MS);
+
+    // Fallback to native title attribute if no custom tooltip appears within window
+    tooltipWindowTimer = setTimeout(() => {
+      if (tooltipObserver) {
+        tooltipObserver.disconnect();
+        tooltipObserver = null;
+      }
+      if (!tooltipCandidate && currentTooltipHoverEl === targetEl) {
+        const nativeText = getNativeTooltipText(targetEl);
+        if (nativeText) {
+          commit(null, true, nativeText);
+        }
+      }
+    }, TOOLTIP_DETECT_WINDOW_MS);
+  }
+
   // ── Smart Hover Highlight ────────────────────────────────────────────────
   function onSmartMouseOver(e) {
     if (!smartRecording || smartPaused) return;
     const el = e.target;
     if (el === highlight || el === tooltip || el === banner) return;
 
-    // Only highlight interactive elements
-    const interactive = findInteractiveAncestor(el);
+    // In tooltip capture mode, allow any hovered element (preferring interactive ancestor if present)
+    const interactive = smartTooltipCapture ? (findInteractiveAncestor(el) || el) : findInteractiveAncestor(el);
     if (!interactive) {
       highlight.style.top = '-9999px';
       return;
@@ -213,12 +466,27 @@
       const info = window.LocatorGenerator.getElementInfo(interactive);
       renderTooltip(info, rect);
     }
+
+    // Start observing immediately (0ms) so synchronous mouseenter changes aren't missed
+    if (smartTooltipCapture && currentTooltipHoverEl !== interactive) {
+      clearTooltipDetection();
+      currentTooltipHoverEl = interactive;
+      startTooltipObservation(interactive);
+    }
   }
 
   function onSmartMouseOut(e) {
     if (e.relatedTarget === highlight || e.relatedTarget === tooltip) return;
+    if (smartTooltipCapture && currentTooltipHoverEl && e.relatedTarget && currentTooltipHoverEl.contains(e.relatedTarget)) {
+      return; // Still inside the same target element
+    }
     highlight.style.top = '-9999px';
     tooltip.style.display = 'none';
+    if (smartTooltipCapture) {
+      clearTimeout(tooltipDwellTimer);
+      tooltipDwellTimer = null;
+      currentTooltipHoverEl = null;
+    }
   }
 
   // ── Smart Event Listeners ─────────────────────────────────────────────────
@@ -250,7 +518,7 @@
   }
 
   function onVariableInserted(e) {
-    if (!smartRecording || smartPaused || smartVerification || smartHoverCapture) return;
+    if (!smartRecording || smartPaused || smartVerification || smartHoverCapture || smartTooltipCapture) return;
     const detail = e.detail;
     if (!detail || !detail.element) return;
     console.log('[Overlay] Dynamic variable inserted:', detail.token);
@@ -260,7 +528,7 @@
   function onSmartKeyDown(e) {
     if (!smartRecording) return;
     
-    // Escape = Exit Verification/Hover modes
+    // Escape = Exit Verification/Hover/Tooltip modes
     if (e.key === 'Escape') {
       if (smartVerification) {
         e.preventDefault();
@@ -270,6 +538,10 @@
         e.preventDefault();
         console.log('[QA] Shortcut detected: Escape -> TOGGLE_HOVER_MODE');
         document.dispatchEvent(new CustomEvent('qa-ext-shortcut', { detail: 'TOGGLE_HOVER_MODE' }));
+      } else if (smartTooltipCapture) {
+        e.preventDefault();
+        console.log('[QA] Shortcut detected: Escape -> TOGGLE_TOOLTIP_MODE');
+        document.dispatchEvent(new CustomEvent('qa-ext-shortcut', { detail: 'TOGGLE_TOOLTIP_MODE' }));
       }
     }
     
@@ -282,7 +554,7 @@
   }
 
   function dispatchSmartStep(action, el, value = '') {
-    if (!smartRecording || smartPaused || smartVerification || smartHoverCapture) return;
+    if (!smartRecording || smartPaused || smartVerification || smartHoverCapture || smartTooltipCapture) return;
     if (!window.LocatorGenerator) return;
 
     const loc = window.LocatorGenerator.generate(el);
@@ -411,7 +683,7 @@
 
     // 🚨 Prevent default IMMEDIATELY for capture modes, before debounce can drop the event.
     // This ensures both 'mousedown' and the subsequent 'click' are blocked from the webpage.
-    if (smartHoverCapture || smartVerification) {
+    if (smartHoverCapture || smartVerification || smartTooltipCapture) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
@@ -429,6 +701,48 @@
     
     lastClickTime = now;
     console.log(`[Overlay] Click #${debugId} - Proceeding (${timeSinceLastClick}ms gap)`);
+
+    if (smartTooltipCapture) {
+      const el = e.target;
+      if (el === highlight || el === tooltip || el === banner) return;
+
+      const target = findInteractiveAncestor(el) || el;
+      let captured = tooltipCandidate;
+
+      // Fast-click fallback: if user clicked before dwell completed, check immediately
+      if (!captured || captured.triggerEl !== target) {
+        const immediateTt = findVisibleTooltipElement(target);
+        if (immediateTt) {
+          captured = buildTooltipCandidate(target, immediateTt, false);
+        } else {
+          const nativeText = getNativeTooltipText(target);
+          captured = buildTooltipCandidate(target, null, !!nativeText, nativeText);
+        }
+      }
+
+      if (captured && window.LocatorGenerator) {
+        const data = {
+          action: 'tooltip_verify',
+          target: {
+            tag: captured.triggerInfo.tag,
+            id: captured.triggerInfo.id,
+            cssSelector: captured.tooltipLocator || captured.triggerLocator,
+            customLocator: '',
+            attributes: { type: captured.triggerInfo.type }
+          },
+          triggeringElement: captured.triggerLocator,
+          tooltipLocator: captured.tooltipLocator,
+          value: captured.tooltipText,
+          isNativeTooltip: captured.isNative,
+          timestamp: Date.now()
+        };
+        document.dispatchEvent(new CustomEvent('qa-step-recorded', { detail: data }));
+      }
+
+      chrome.runtime.sendMessage({ type: 'TOGGLE_TOOLTIP_MODE_OFF' });
+      window.QAOverlay.handleSmartCommand('STOP_TOOLTIP_CAPTURE');
+      return;
+    }
 
     if (smartHoverCapture) {
       const el = e.target;
@@ -656,6 +970,15 @@
     html += `<hr class="qa-tt-divider">`;
     html += row('Size', `<span class="qa-tt-val">${info.rect.width} × ${info.rect.height}px</span>`);
 
+    if (smartTooltipCapture) {
+      html += `<hr class="qa-tt-divider">`;
+      if (tooltipCandidate && tooltipCandidate.triggerEl === currentTooltipHoverEl) {
+        html += row('Tooltip', `<span class="qa-tt-val locator">✓ "${esc(tooltipCandidate.tooltipText.slice(0, 45))}" (Click to capture)</span>`);
+      } else {
+        html += row('Tooltip', `<span class="qa-tt-val value">⏳ Hover briefly, then click...</span>`);
+      }
+    }
+
     tooltip.innerHTML = html;
     tooltip.style.display = 'block';
 
@@ -701,6 +1024,8 @@
     smartPaused = false;
     smartVerification = false;
     smartHoverCapture = false;
+    smartTooltipCapture = false;
+    clearTooltipDetection();
     clearTimeout(bannerTimeout);
     document.body.classList.remove('qa-capturing');
     highlight.style.display = 'none';

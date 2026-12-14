@@ -201,6 +201,10 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
           await new Promise(r => setTimeout(r, 100));
           await chrome.tabs.sendMessage(tabId, { type: 'START_HOVER_CAPTURE' }).catch(() => {});
         }
+        if (recordingState.isTooltipCapture) {
+          await new Promise(r => setTimeout(r, 100));
+          await chrome.tabs.sendMessage(tabId, { type: 'START_TOOLTIP_CAPTURE' }).catch(() => {});
+        }
         if (recordingState.isPaused) {
           await chrome.tabs.sendMessage(tabId, { type: 'PAUSE_RECORDING' }).catch(() => {});
         }
@@ -407,6 +411,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           isPaused: false,
           isVerification: false,
           isHoverCapture: false,
+          isTooltipCapture: false,
           tabRef,
           parentTabId
         });
@@ -546,6 +551,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       break;
     }
 
+    case 'START_TOOLTIP_CAPTURE': {
+      recordingState.isTooltipCapture = true;
+      persistWindowState();
+
+      if (targetTabId) {
+        ensureContentScript(targetTabId)
+          .then(() => chrome.tabs.sendMessage(targetTabId, { type: msg.type }))
+          .catch(() => {});
+      }
+      sendResponse({ ok: true });
+      return true;
+    }
+
+    case 'STOP_TOOLTIP_CAPTURE': {
+      recordingState.isTooltipCapture = false;
+      persistWindowState();
+
+      if (targetTabId) {
+        chrome.tabs.sendMessage(targetTabId, { type: msg.type }).catch(() => {});
+      }
+      sendResponse({ ok: true });
+      break;
+    }
+
     // Popup asks: who is the current target tab?
     case 'POPUP_INIT': {
       restoreWindowState().then(() => {
@@ -554,8 +583,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const getRecordingStateSummary = (tabId) => {
           const entry = recordingState.get(tabId);
           return entry
-            ? { isRecording: entry.isRecording, isPaused: entry.isPaused, isVerification: entry.isVerification, isHoverCapture: entry.isHoverCapture, tabRef: entry.tabRef }
-            : { isRecording: false, isPaused: false, isVerification: false, isHoverCapture: false, tabRef: null };
+            ? { isRecording: entry.isRecording, isPaused: entry.isPaused, isVerification: entry.isVerification, isHoverCapture: entry.isHoverCapture, isTooltipCapture: entry.isTooltipCapture, tabRef: entry.tabRef }
+            : { isRecording: false, isPaused: false, isVerification: false, isHoverCapture: false, isTooltipCapture: false, tabRef: null };
         };
 
         // If no target tab, try to find the active tab
@@ -693,8 +722,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       break;
     }
 
+    case 'TOGGLE_TOOLTIP_MODE_OFF': {
+      recordingState.isTooltipCapture = false;
+      persistWindowState();
+      notifyPopup(msg);
+      sendResponse({ ok: true });
+      break;
+    }
+
     case 'TOGGLE_VERIFICATION_MODE':
     case 'TOGGLE_HOVER_MODE':
+    case 'TOGGLE_TOOLTIP_MODE':
     case 'TOGGLE_PAUSE_MODE': {
       notifyPopup(msg);
       sendResponse({ ok: true });
@@ -922,6 +960,7 @@ chrome.tabs.onCreated.addListener((newTab) => {
     isPaused: parentState.isPaused,
     isVerification: false,
     isHoverCapture: false,
+    isTooltipCapture: false,
     tabRef: nextRef,
     parentTabId,
     createdAt: Date.now(),

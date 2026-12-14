@@ -172,7 +172,17 @@ body {
   gap: 12px;
   flex-shrink: 0;
 }
-.verification-banner.hidden, .hover-banner.hidden {
+.tooltip-banner {
+  background-color: rgba(6, 182, 212, 0.1);
+  border-bottom: 1px solid #06b6d4;
+  color: #22d3ee;
+  padding: 10px 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.verification-banner.hidden, .hover-banner.hidden, .tooltip-banner.hidden {
   display: none;
 }
 .banner-icon {

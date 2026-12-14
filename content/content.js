@@ -75,6 +75,8 @@
       case 'STOP_VERIFICATION':
       case 'START_HOVER_CAPTURE':
       case 'STOP_HOVER_CAPTURE':
+      case 'START_TOOLTIP_CAPTURE':
+      case 'STOP_TOOLTIP_CAPTURE':
         if (window.QAOverlay && window.QAOverlay.handleSmartCommand) {
           window.QAOverlay.handleSmartCommand(msg.type);
         }

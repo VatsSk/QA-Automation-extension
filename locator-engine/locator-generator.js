@@ -92,15 +92,6 @@
     });
   }
 
-  function isStaticTitleAttr(el) {
-    const tag = (el.tagName || '').toLowerCase();
-    if (['span', 'li', 'div', 'td', 'p', 'label'].includes(tag)) return false;
-    const title = (el.getAttribute('title') || '').trim();
-    const text = (el.textContent || '').replace(/[ \t\r\n]+/g, ' ').trim();
-    if (title && text && title === text) return false;
-    return true;
-  }
-
   function isDropdownOption(el) {
     if (!el || !el.getAttribute) return false;
     const tag = (el.tagName || '').toLowerCase();
@@ -347,13 +338,10 @@
       if (!['button', 'a', 'label', 'span', 'li', 'input'].includes(tag)) return;
 
       const isDropdown = isDropdownOption(el);
-      const isDynamicDataTag = tag === 'span' || tag === 'li';
-      // For dropdown options and data/display tags (span, li), deprioritize text
-      // locators below CSS (80) and Smart XPath (75) so locators stay coupled to
-      // structure/position (e.g. :nth-of-type) instead of dynamic runtime text.
-      const deprioritizeText = isDropdown || isDynamicDataTag;
-      const exactScore = deprioritizeText ? 65 : 85;
-      const classScore = deprioritizeText ? 68 : 87;
+      // For dropdown options, deprioritize text locators below CSS (Score 80)
+      // to keep locators loosely coupled to structure instead of dynamic text.
+      const exactScore = isDropdown ? 65 : 85;
+      const classScore = isDropdown ? 68 : 87;
 
       // Exact text match
       let xpath;
@@ -511,9 +499,7 @@
       const stableAttrNames = ['role', 'name', 'type', 'alt', 'title', 'href', 'for'];
       const stableAttrs = [];
       for (const attr of el.attributes) {
-        const lowerName = attr.name.toLowerCase();
-        if (lowerName === 'title' && !isStaticTitleAttr(el)) continue;
-        if (stableAttrNames.includes(lowerName)) {
+        if (stableAttrNames.includes(attr.name.toLowerCase())) {
           stableAttrs.push({ name: attr.name, value: attr.value });
         }
       }
@@ -645,7 +631,6 @@
       const attrs = ['name', 'type', 'role', 'alt', 'title', 'href'];
       const stableAttrs = [];
       for (const attr of attrs) {
-        if (attr === 'title' && !isStaticTitleAttr(el)) continue;
         const val = el.getAttribute(attr);
         if (val) stableAttrs.push({ name: attr, value: val });
       }
